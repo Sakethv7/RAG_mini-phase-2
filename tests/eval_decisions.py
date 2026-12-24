@@ -147,7 +147,7 @@ def main():
     decisions.local_llm("warm up")  # first call loads the prompt cache; keep it out of the timings
     cache_note = server_rss_mb()
 
-    cache = {it["question"]: rag.retrieve(it["question"], k=20) for it in by_step["rerank"]}
+    cache = {it["question"]: rag.retrieve(it["question"], "local", k=20) for it in by_step["rerank"]}
 
     out = {"n": {s: len(v) for s, v in by_step.items()}, "chat_model": rag.chat_model_name,
            "local_model": "qwen3:8b via Ollama", "server_rss_mb_after_warmup": cache_note}
