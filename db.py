@@ -10,10 +10,27 @@ import psycopg
 from psycopg.rows import dict_row
 
 
+# libpq error text can quote parts of DATABASE_URL, password included. Log only these reasons.
+_CONNECT_REASONS = (
+    ("password authentication failed", "password rejected"),
+    ("translate host name", "host not found"),
+    ("resolve host", "host not found"),
+    ("timeout", "timed out"),
+    ('missing "="', "DATABASE_URL is malformed"),
+    ("invalid", "DATABASE_URL is malformed"),
+)
+
+
 def _connect() -> psycopg.Connection:
     # prepare_threshold=None: Supabase's pooler does not support prepared statements.
-    return psycopg.connect(os.environ["DATABASE_URL"], connect_timeout=5,
-                           prepare_threshold=None, row_factory=dict_row)
+    try:
+        return psycopg.connect(os.environ["DATABASE_URL"], connect_timeout=5,
+                               prepare_threshold=None, row_factory=dict_row)
+    except psycopg.Error as e:
+        text = str(e).lower()
+        reason = next((r for needle, r in _CONNECT_REASONS if needle in text), type(e).__name__)
+        # "from None" keeps the original message out of tracebacks too.
+        raise psycopg.OperationalError(f"database connection failed: {reason}") from None
 
 
 def start_document(owner_id: str, filename: str) -> None:
