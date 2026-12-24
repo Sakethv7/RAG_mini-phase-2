@@ -139,3 +139,137 @@ Output: a table per step with accuracy, per-label recall, `local` versus `llm` a
 
 1. Is a 2000 character limit right? I picked it. Chunks are 800 characters.
 2. Should `trace` be returned to the client or only logged? This draft returns it so the UI can show it. It exposes backend names.
+
+---
+
+# Part 2: Login and ownership
+
+Status: DRAFT for review (2026-12-24).
+
+## Visual Level
+
+```mermaid
+flowchart TD
+    C[Client calls a route] --> H{Route is the health check?}
+    H -- yes --> OK[Return status]
+    H -- no --> T{Valid bearer token?}
+    T -- no --> X[Return 401]
+    T -- yes --> L{Question over today's limit?}
+    L -- yes --> Z[Return 429]
+    L -- no --> F[Call the function with the user id]
+    F --> R[Return only this user's data]
+    classDef new fill:#cfe3ff,stroke:#1d4ed8,color:#0b1b3a
+    classDef old fill:#e5e7eb,stroke:#6b7280,color:#111827
+    classDef fail fill:#fecaca,stroke:#b91c1c,color:#450a0a
+    class OK old
+    class C,H,T,L,F,R new
+    class X,Z fail
+```
+
+Blue is new or changed. Grey exists today. Red is a failure path.
+
+## HTTP
+
+| Route | Login | Change |
+|---|---|---|
+| `GET /` | No | None |
+| `GET /me` | Yes | New. Returns `{"user_id": "...", "email": "..."}` |
+| `POST /upload` | Yes | Stores the owner |
+| `GET /sources` | Yes | Lists only your files, same shape as today |
+| `POST /ask` | Yes | Searches only your chunks |
+| `POST /ask/guarded` | Yes | Same |
+| `POST /ask/verified` | Yes | Same |
+
+New errors on every protected route:
+
+| Code | Body | When |
+|---|---|---|
+| 401 | `{"detail": "Sign in required"}` | No token, or a bad or expired token |
+| 503 | `{"detail": "Login service unavailable"}` | No signing keys available |
+| 503 | `{"detail": "Database unavailable"}` | Postgres cannot be reached on upload or list |
+
+`POST /ask`, `/ask/guarded` and `/ask/verified` also return:
+
+| Code | Body | When |
+|---|---|---|
+| 429 | `{"detail": "Daily question limit reached"}` | No questions left today |
+| 503 | `{"detail": "Database unavailable"}` | The count cannot be taken |
+
+`usage_events` has no HTTP route. You query it in the Supabase SQL editor.
+
+## Python
+
+```python
+@dataclass(frozen=True)
+class User:
+    id: str
+    email: str
+
+def current_user(request: Request, authorization: str | None) -> User: ...
+
+def start_document(owner_id: str, filename: str) -> None: ...
+def finish_document(owner_id: str, filename: str, status: str, chunks: int) -> None: ...
+def list_documents(owner_id: str) -> list[dict]: ...
+def record_event(user_id: str | None, route: str, status: int, latency_ms: int) -> None: ...
+
+def take_question(user_id: str, limit: int) -> bool: ...  # False when no question is left
+
+# SimpleRAG: owner_id is required, with no default
+def ingest_text(self, text: str, source: str, owner_id: str) -> int: ...
+def retrieve(self, question: str, owner_id: str, k: int | None = None) -> list[dict]: ...
+def list_sources(self, owner_id: str) -> list[dict]: ...
+```
+
+## Tables
+
+```sql
+create table documents (
+  owner_id   uuid not null references auth.users(id) on delete cascade,
+  filename   text not null,
+  status     text not null check (status in ('indexing', 'ready', 'failed')),
+  chunks     int  not null default 0,
+  updated_at timestamptz not null default now(),
+  primary key (owner_id, filename)
+);
+
+create table usage_events (
+  id         bigint generated always as identity primary key,
+  user_id    uuid references auth.users(id) on delete set null,
+  route      text not null,
+  status     int  not null,
+  latency_ms int  not null,
+  created_at timestamptz not null default now()
+);
+
+create table daily_usage (
+  user_id   uuid not null references auth.users(id) on delete cascade,
+  day       date not null,
+  questions int  not null,
+  primary key (user_id, day)
+);
+
+-- take_question: a returned row means the question is allowed (limit is 1 or more)
+insert into daily_usage (user_id, day, questions)
+values (%(user_id)s, (now() at time zone 'utc')::date, 1)
+on conflict (user_id, day)
+do update set questions = daily_usage.questions + 1
+  where daily_usage.questions < %(limit)s
+returning questions;
+
+alter table daily_usage  enable row level security;
+alter table documents    enable row level security;
+alter table usage_events enable row level security;
+```
+
+Deleting a user removes their rows here, but not their chunks or files. That cleanup is not designed.
+
+## Invariants
+
+1. The user id comes only from a verified token.
+2. No function reads chunks without an `owner_id`.
+3. A failed event write never fails a request.
+4. In `AUTH_MODE=off` the user id is `local`. That mode writes no database rows and applies no limit, because `local` is not a real account.
+
+## Open questions
+
+1. Should `/ask` and `/ask/verified` stay? Both skip the guard, and `/ask/verified` makes several Gemini calls but counts as one question. With open sign-up, I propose removing both.

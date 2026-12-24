@@ -108,3 +108,15 @@ export GOOGLE_API_KEY=your_key_here
   - `S3_BUCKET`, `AWS_REGION`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`
   - Optional `S3_PREFIX` (folder prefix)
 - `UPLOAD_DIR` and `INDEX_DIR` can be overridden via env if you mount a disk.
+
+## Login setup
+
+Design: `docs/architecture.md`, Part 2. Login is off until `AUTH_MODE=required`.
+
+1. In Supabase, create a project and run `db/schema.sql` in the SQL editor.
+2. In Google Cloud, create an OAuth client (web). Use the callback address that Supabase shows for the Google provider. Publish the consent screen.
+3. In Supabase, enable the Google provider with that client ID and secret. Add your UI address to the redirect addresses.
+4. Use asymmetric JWT signing keys (ES256 or RS256). The API does not accept the legacy shared secret.
+5. UI variables: `VITE_SUPABASE_URL`, `VITE_SUPABASE_PUBLISHABLE_KEY`.
+6. API variables: `SUPABASE_URL`, `DATABASE_URL` (pooler connection string), `DAILY_QUESTION_LIMIT` (default 20).
+7. Deploy both, sign in once, then set `AUTH_MODE=required` on the API and run a two-user check.

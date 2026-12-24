@@ -89,3 +89,109 @@ The pipeline adds latency before the answer starts. With the `llm` backend, it a
 4. **Failure policy for the guardrail.** If the guard backend errors, should the request fail closed (503) or fail open (continue)? This draft chooses fail closed. Confirm.
 5. **Dirty working tree.** `rag_simple.py` and `server.py` hold uncommitted changes (`ask_verified`). The new work builds on them. Decide whether to commit them first.
 6. **Prior audit claim.** The pasted audit says RAG_mini has no routing, reranking or guardrail. The code confirms this for `/ask`.
+
+---
+
+# Part 2: Login and user database
+
+Status: approved and built on `design-login` (2026-12-24). Not deployed. Not tested against Supabase.
+
+## Visual Level
+
+```mermaid
+flowchart TD
+    B[User signs in with Google] --> A[Supabase Auth issues a token]
+    A --> R[Browser sends request with token]
+    R --> V{Is the token valid?}
+    V -- no --> X[Return 401]
+    V -- yes --> O[Get the user id from the token]
+    O --> D[Record the document or event in Postgres]
+    O --> L{Is it a question over today's limit?}
+    L -- yes --> Z[Return 429]
+    L -- no --> Q[Search only this user's chunks in Qdrant]
+    Q --> G[Answer with Gemini]
+    classDef old fill:#e5e7eb,stroke:#6b7280,color:#111827
+    classDef new fill:#cfe3ff,stroke:#1d4ed8,color:#0b1b3a
+    classDef fail fill:#fecaca,stroke:#b91c1c,color:#450a0a
+    class G old
+    class B,A,R,V,O,D,Q,L new
+    class X,Z fail
+```
+
+Blue is new or changed. Grey exists today. Red is the failure path. Every request now carries an identity, and every read is limited to that identity.
+
+## The problem
+
+Today anyone with the URL can upload files, list them and ask about them. All users share one pile of chunks.
+
+## Terms
+
+- **Authentication**: proving who you are. Signing in does this.
+- **Authorization**: deciding what you may see or do.
+- **JWT** (JSON Web Token): a signed text that says who the user is and when it expires. The API can check the signature without calling the sign-in service.
+- **JWKS**: the public keys that the sign-in service publishes for that check.
+- **Tenant isolation**: one user can never read another user's data.
+
+## Complexity tier
+
+**One service with managed dependencies.** We keep one FastAPI process. We add one managed service, Supabase, for sign-in and Postgres. Qdrant, Gemini and Jev stay as they are.
+
+A separate auth service or gateway is more than this needs. It would add a deploy and a network hop, for one API with one client.
+
+## Components
+
+| Component | Where | Role | State |
+|---|---|---|---|
+| Sign-in screen | `rag-ui` | Google sign-in, sign out, attach the token, say where questions go | New |
+| `current_user` | `auth.py` | Check the token, return the user id | New |
+| Data functions | `db.py` | SQL for users, documents, events | New |
+| Daily limit | `db.py` | Count each user's questions per day | New |
+| Request log | middleware in `server.py` | One event row per request | New |
+| Vector search | `rag_simple.py` | Filter by owner | Changed |
+| Supabase | managed | Accounts and Postgres | New |
+
+## Data ownership
+
+| Data | Lives in | Owner field |
+|---|---|---|
+| Accounts, last sign-in | `auth.users` (Supabase) | `id` |
+| Documents | Postgres `documents` | `owner_id` |
+| Request events | Postgres `usage_events` | `user_id` |
+| Question counts | Postgres `daily_usage` | `user_id` |
+| Chunks and vectors | Qdrant | payload `owner_id` |
+| Original files | S3 | key prefix per user |
+
+## Later: connectors and MCP (not designed here)
+
+A **connector** is code that calls another system's API and brings its data in. **MCP** (Model Context Protocol) is a standard way to offer tools and data to an AI agent.
+
+This part makes room for both and builds neither. The rule: identity checks and data access live in plain functions (`auth.py`, `db.py`, `SimpleRAG`), not inside HTTP routes. A later MCP server can call the same functions with the same owner filter.
+
+```mermaid
+flowchart TD
+    H[HTTP routes] --> F[Shared functions that require a user id]
+    M[Later: MCP server for agents] -.-> F
+    C[Later: connectors to other systems] -.-> F
+    F --> S[Postgres and Qdrant]
+```
+
+Dotted lines are not built.
+
+## Deployment
+
+Render runs the same two services. The API gets `SUPABASE_URL` and `DATABASE_URL`. The UI gets `VITE_SUPABASE_URL` and `VITE_SUPABASE_PUBLISHABLE_KEY`. The publishable key is meant to be public.
+
+## Decided
+
+- **Sign-up is open.** Anyone with a Google account can use the app.
+- **Each user has a daily question limit** (ADR-12).
+
+The sign-in screen says that questions and retrieved text go to outside services (Gemini and Jev).
+
+## Open questions
+
+1. **What limit?** I propose 20 questions per user per day.
+2. **A cap for the whole app?** A limit per user does not stop many accounts. I propose 200 questions a day in total.
+3. **Upload limits?** The question limit does not cover uploads, which use embedding quota and storage. I propose 5 files a day, 5 MB each. This is not in the design yet.
+4. **Free tier limits.** Supabase may pause idle free projects. Check the current rule.
+5. **Delete a document?** I left it out to keep this change small.

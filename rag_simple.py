@@ -43,9 +43,9 @@ def read_pdf(path: str) -> str:
     return "\n".join(p.extract_text() or "" for p in reader.pages)
 
 
-def point_id(source: str, chunk_id: int) -> int:
+def point_id(owner_id: str, source: str, chunk_id: int) -> int:
     # Use unsigned IDs so backends like Qdrant accept them.
-    h = hashlib.blake2b(f"{source}:{chunk_id}".encode(), digest_size=8).digest()
+    h = hashlib.blake2b(f"{owner_id}:{source}:{chunk_id}".encode(), digest_size=8).digest()
     return int.from_bytes(h, "big", signed=False)
 
 
@@ -98,7 +98,16 @@ class LiteVectorStore:
             self.payloads.extend(payloads)
         self._save()
 
-    def search(self, qvec, k=5, source_filter=None):
+    def delete(self, owner_id, source):
+        if self.vectors is None:
+            return
+        keep = [i for i, p in enumerate(self.payloads)
+                if not (p.get("owner_id") == owner_id and p["source"] == source)]
+        self.vectors, self.ids = self.vectors[keep], self.ids[keep]
+        self.payloads = [self.payloads[i] for i in keep]
+        self._save()
+
+    def search(self, qvec, owner_id, k=5):
         if self.vectors is None or self.vectors.size == 0:
             return []
 
@@ -108,7 +117,7 @@ class LiteVectorStore:
         results = []
         for i in idxs:
             p = self.payloads[i]
-            if source_filter and p["source"] != source_filter:
+            if p.get("owner_id") != owner_id:
                 continue
             results.append({**p, "score": float(sims[i])})
             if len(results) == k:
@@ -120,11 +129,11 @@ class LiteVectorStore:
         self.vectors, self.ids, self.payloads = None, None, []
         self._save()
 
-    def list_sources(self):
-        if not self.payloads:
-            return []
+    def list_sources(self, owner_id):
         seen = {}
         for p in self.payloads:
+            if p.get("owner_id") != owner_id:
+                continue
             src = p.get("source")
             if not src:
                 continue
@@ -154,6 +163,29 @@ class QdrantVectorStore:
             return  # no collection yet, or Qdrant unreachable: upsert creates it later
         if isinstance(vectors, qmodels.VectorParams):
             self.vectors_size = vectors.size
+            self._ensure_indexes()
+
+    def _ensure_indexes(self):
+        """Keyword indexes for the fields we filter on. Safe to repeat."""
+        for field in ("owner_id", "source"):
+            try:
+                self.client.create_payload_index(self.collection, field, qmodels.PayloadSchemaType.KEYWORD)
+            except Exception as e:
+                print(f"Qdrant index on {field} not created: {e}")
+
+    def _filter(self, **fields):
+        return qmodels.Filter(must=[
+            qmodels.FieldCondition(key=k, match=qmodels.MatchValue(value=v)) for k, v in fields.items()
+        ])
+
+    def delete(self, owner_id, source):
+        if self.vectors_size is None:
+            return
+        self.client.delete(
+            collection_name=self.collection,
+            points_selector=qmodels.FilterSelector(filter=self._filter(owner_id=owner_id, source=source)),
+            wait=True,
+        )
 
     def _ensure_collection(self, vector_size):
         if self.vectors_size == vector_size:
@@ -166,6 +198,7 @@ class QdrantVectorStore:
                 collection_name=self.collection,
                 vectors_config=qmodels.VectorParams(size=vector_size, distance=qmodels.Distance.COSINE)
             )
+        self._ensure_indexes()
 
     def upsert(self, ids, vectors, payloads):
         vec_size = vectors.shape[1]
@@ -181,28 +214,23 @@ class QdrantVectorStore:
             )
         self.client.upsert(collection_name=self.collection, points=points, wait=True)
 
-    def search(self, qvec, k=5, source_filter=None):
+    def search(self, qvec, owner_id, k=5):
         if self.vectors_size is None:
             return []
-        must = []
-        if source_filter:
-            must.append(qmodels.FieldCondition(
-                key="source",
-                match=qmodels.MatchValue(value=source_filter)
-            ))
+        owned = self._filter(owner_id=owner_id)
         if hasattr(self.client, "search"):
             res = self.client.search(
                 collection_name=self.collection,
                 query_vector=qvec.tolist(),
                 limit=k,
-                query_filter=qmodels.Filter(must=must) if must else None
+                query_filter=owned
             )
         elif hasattr(self.client, "search_points"):
             res = self.client.search_points(
                 collection_name=self.collection,
                 query_vector=qvec.tolist(),
                 limit=k,
-                query_filter=qmodels.Filter(must=must) if must else None
+                query_filter=owned
             )
         else:
             # Fallback to HTTP points_api if client is very old
@@ -215,7 +243,7 @@ class QdrantVectorStore:
                         search_request=qmodels.SearchRequest(
                             vector=qvec.tolist(),
                             limit=k,
-                            filter=qmodels.Filter(must=must) if must else None,
+                            filter=owned,
                         ),
                     ).result
                 elif hasattr(points_api, "search"):
@@ -224,7 +252,7 @@ class QdrantVectorStore:
                         search_request=qmodels.SearchRequest(
                             vector=qvec.tolist(),
                             limit=k,
-                            filter=qmodels.Filter(must=must) if must else None,
+                            filter=owned,
                         ),
                     ).result
                 else:
@@ -244,7 +272,7 @@ class QdrantVectorStore:
             pass
         self.vectors_size = None
 
-    def list_sources(self):
+    def list_sources(self, owner_id):
         if self.vectors_size is None:
             return []
         page = None
@@ -252,6 +280,7 @@ class QdrantVectorStore:
         while True:
             scroll_res, page = self.client.scroll(
                 collection_name=self.collection,
+                scroll_filter=self._filter(owner_id=owner_id),
                 with_payload=True,
                 limit=128,
                 offset=page
@@ -433,9 +462,11 @@ class SimpleRAG:
 
     # -------- Ingestion --------
 
-    def ingest_text(self, text: str, source: str):
+    def ingest_text(self, text: str, source: str, owner_id: str) -> int:
         text = normalize_ocr_text(text)
         chunks = chunk_text(text)
+        if not chunks:
+            raise ValueError("No text found in the file")
 
         vectors = self.embed(chunks)
         vectors = _normalize_rows(vectors)
@@ -444,9 +475,10 @@ class SimpleRAG:
         self.latest_source = source
         self._save_meta()
 
-        ids = np.array([point_id(source, i) for i in range(len(chunks))])
+        ids = np.array([point_id(owner_id, source, i) for i in range(len(chunks))])
         payloads = [
             {
+                "owner_id": owner_id,
                 "source": source,
                 "chunk_id": i,
                 "text": ch,
@@ -455,23 +487,26 @@ class SimpleRAG:
             for i, ch in enumerate(chunks)
         ]
 
+        # Delete after embedding, so a failed embed keeps the old version.
+        self.store.delete(owner_id, source)
         self.store.upsert(ids, vectors, payloads)
+        return len(chunks)
 
     # -------- Retrieval --------
 
-    def retrieve(self, question, k=None):
+    def retrieve(self, question, owner_id, k=None):
         if hasattr(self.store, "vectors"):
             if self.store.vectors is None or self.store.vectors.size == 0:
                 return []
 
         qv = self.embed([question])[0]
         qv = qv / (np.linalg.norm(qv) or 1)
-        return self.store.search(qv, k=k or self.retrieval_k)
+        return self.store.search(qv, owner_id, k=k or self.retrieval_k)
 
     # -------- Answer --------
 
-    def ask(self, question):
-        contexts = self.retrieve(question, k=self.retrieval_k)
+    def ask(self, question, owner_id):
+        contexts = self.retrieve(question, owner_id, k=self.retrieval_k)
         contexts = contexts[: self.answer_top_n]
 
         if not contexts:
@@ -498,7 +533,7 @@ Formatting rules (must follow):
         resp = self.chat_model.generate_content(prompt)
         return resp.text.strip()
 
-    def ask_guarded(self, question: str) -> dict:
+    def ask_guarded(self, question: str, owner_id: str) -> dict:
         """
         Guard -> route -> retrieve -> answer (ADR-2, ADR-3). Raises ValueError on a bad
         question and decisions.GuardUnavailable if the guard cannot decide (fail closed).
@@ -530,9 +565,9 @@ Formatting rules (must follow):
 
         top_n = 12 if r.label == "SUMMARY" else 5
         if backends()["rerank"] == "off":
-            contexts = self.retrieve(question, k=top_n)
+            contexts = self.retrieve(question, owner_id, k=top_n)
         else:
-            contexts, rr = rerank(question, self.retrieve(question, k=20), top_n, llm)
+            contexts, rr = rerank(question, self.retrieve(question, owner_id, k=20), top_n, llm)
             trace.append(asdict(rr))
         floor = float(os.getenv("SCORE_FLOOR", "0.0"))
         if not contexts or contexts[0]["score"] < floor:
@@ -547,7 +582,7 @@ Formatting rules (must follow):
                    for c in contexts]
         return {"answer": answer, "refused": None, "found": True, "sources": sources, "trace": trace}
 
-    def ask_verified(self, question: str) -> dict:
+    def ask_verified(self, question: str, owner_id: str) -> dict:
         """
         Chain-of-Verification (CoV): generate an initial answer, derive
         verification questions from it, answer each from the retrieved context
@@ -565,7 +600,7 @@ Formatting rules (must follow):
         where the answer makes claims the retrieved context doesn't actually
         support — without fine-tuning or a separate judge model.
         """
-        contexts = self.retrieve(question)
+        contexts = self.retrieve(question, owner_id)
 
         if not contexts:
             return {
@@ -632,7 +667,5 @@ Formatting rules (must follow):
         self.latest_source = None
         self._save_meta()
 
-    def list_sources(self):
-        if hasattr(self.store, "list_sources"):
-            return self.store.list_sources()
-        return []
+    def list_sources(self, owner_id):
+        return self.store.list_sources(owner_id)

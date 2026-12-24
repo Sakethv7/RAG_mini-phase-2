@@ -216,3 +216,200 @@ Blue is new. Red is a failure path. The `local` steps are unchanged. Jev returns
 **Outcome (2026-11-17).** Guard on all 96 test questions: 0 wrong, mean 177 ms. See `docs/writeup.md`.
 
 **Given up.** Question privacy (the text leaves the machine). An outside service that can fail or change. A vendor key. The offline use that Qwen gave.
+
+---
+
+The ADRs below cover login. Status: DRAFT for review (2026-12-24). One level 3 explainer covers ADR-7 to ADR-12.
+
+## ADR-7: Use Supabase with Google sign-in, open to anyone
+
+### Visual Level
+
+```mermaid
+flowchart TD
+    U[User picks a Google account] --> S[Google confirms it to Supabase]
+    S --> OK{Confirmed?}
+    OK -- no --> E[Show sign-in error]
+    OK -- yes --> T[Return signed token]
+    T --> A[API checks the signature with public keys]
+    A --> V{Valid and not expired?}
+    V -- no --> X[Return 401]
+    V -- yes --> P[Run the request]
+    classDef new fill:#cfe3ff,stroke:#1d4ed8,color:#0b1b3a
+    classDef fail fill:#fecaca,stroke:#b91c1c,color:#450a0a
+    class U,S,OK,T,A,V,P new
+    class E,X fail
+```
+
+Blue is new. Red is a failure path. Explainer: [adr-7-login.html](visuals/adr-7-login.html).
+
+**Context.** We need accounts, sign-in and a database you can query. You want to give the link to people freely.
+
+**Options.** A. Write our own password storage and sessions. B. Supabase Auth with its Postgres. C. Google sign-in only, plus a separate database.
+
+**Choice.** B, with Google as the only sign-in method and open sign-up. Invite only was rejected, because you would add each person by hand. Google sign-in sends no confirmation email. You get accounts and SQL in one place. The API still checks each token itself, so you learn that part.
+
+**Consequences.** The API verifies the signature, issuer, audience and expiry with `PyJWT` and the project's JWKS. It never sees a password.
+
+**Setup, by you.** Create an OAuth client in Google Cloud. Enter its ID and secret in Supabase. Add the UI address to the allowed redirect addresses. Publish the Google consent screen, or only listed test users can sign in.
+
+**Given up.** People without a Google account. Control over who joins. Learning how to store passwords. A vendor dependency. Sign-in stops if Supabase is down or paused.
+
+## ADR-8: Separate users with an owner filter in one Qdrant collection
+
+### Visual Level
+
+```mermaid
+flowchart TD
+    Q[Question with user id] --> F[Add owner filter to the search]
+    F --> H{Any chunks for this owner?}
+    H -- no --> N[Return not found]
+    H -- yes --> A[Answer from those chunks only]
+    M[Code calls search without a user id] --> ERR[Raise an error]
+    classDef new fill:#cfe3ff,stroke:#1d4ed8,color:#0b1b3a
+    classDef fail fill:#fecaca,stroke:#b91c1c,color:#450a0a
+    class Q,F,H,A new
+    class N,M,ERR fail
+```
+
+Blue is new. Red is a failure path. Explainer: [adr-7-login.html](visuals/adr-7-login.html).
+
+**Context.** All chunks share one collection, and no chunk has an owner.
+
+**Options.** A. One collection per user. B. One collection with `owner_id` in each chunk's payload. C. Filter the results after the search.
+
+**Choice.** B. `owner_id` is a required argument of ingest, search and list. It has no default, so a forgotten argument fails instead of leaking. The point id hashes owner, file name and chunk number, so two users with the same file name do not overwrite each other. Add a keyword payload index on `owner_id`.
+
+C fails because another user's chunks can fill the top results.
+
+**Consequences.** Chunks stored before this change have no owner, so no user sees them. Upload them again.
+
+**Given up.** Hard separation. One bug in a filter can leak data, so a two-user test is required.
+
+## ADR-9: The API talks to Postgres with plain SQL, and browsers get no table access
+
+### Visual Level
+
+```mermaid
+flowchart TD
+    B[Browser holds publishable key] --> T{Tries to read a table directly?}
+    T -- yes --> D[Row level security denies it]
+    T -- no --> A[Calls the API with a token]
+    A --> S[API runs SQL with the user id]
+    S --> OK{Database reachable?}
+    OK -- no --> X[Return 503]
+    OK -- yes --> R[Return the rows]
+    classDef new fill:#cfe3ff,stroke:#1d4ed8,color:#0b1b3a
+    classDef fail fill:#fecaca,stroke:#b91c1c,color:#450a0a
+    class B,T,A,S,OK,R new
+    class D,X fail
+```
+
+Blue is new. Red is a failure path. Explainer: [adr-7-login.html](visuals/adr-7-login.html).
+
+**Context.** Supabase also offers a REST API on your tables. Anyone who has the publishable key can call it.
+
+**Options.** A. The browser reads tables through that API, guarded by policies. B. Only our API reads them, with SQL. C. Our API uses the Supabase client library.
+
+**Choice.** B, with `psycopg` and parameterized queries. **Row level security** (rules the database applies to each row) is on for every table, with no policies. That blocks the publishable key. Use the pooler connection string.
+
+**Consequences.** The API's database role skips row level security. So the `where owner_id = ...` in each query is the real guard.
+
+**Given up.** A second line of defense inside the database for our own API.
+
+## ADR-10: Check identity in a FastAPI dependency, and log requests in middleware
+
+### Visual Level
+
+```mermaid
+flowchart TD
+    R[Request arrives] --> M[Middleware starts a timer]
+    M --> D[Dependency checks the token]
+    D --> OK{Valid?}
+    OK -- no --> X[Return 401]
+    OK -- yes --> H[Route runs with the user id]
+    X --> L[Middleware writes one event row]
+    H --> L
+    L --> F{Write failed?}
+    F -- yes --> P[Print the error and keep the response]
+    F -- no --> Z[Done]
+    classDef new fill:#cfe3ff,stroke:#1d4ed8,color:#0b1b3a
+    classDef fail fill:#fecaca,stroke:#b91c1c,color:#450a0a
+    class R,M,D,OK,H,L,F,Z new
+    class X,P fail
+```
+
+Blue is new. Red is a failure path. Explainer: [adr-7-login.html](visuals/adr-7-login.html).
+
+**Context.** **Middleware** is code that wraps every request. A **dependency** is a function that a route asks for before it runs.
+
+**Options.** A. Check tokens in middleware. B. Check them in a dependency. C. Check them in each route body.
+
+**Choice.** B for identity, and middleware for the request log. The dependency is visible on each route and easy to replace in a test.
+
+**Consequences.** A new route without the dependency is open. A test lists all routes and fails if one other than `/` accepts a request with no token.
+
+**Given up.** Protection by default.
+
+## ADR-11: Roll out with an `AUTH_MODE` switch
+
+### Visual Level
+
+```mermaid
+flowchart TD
+    A[Deploy API with auth off] --> B[Deploy UI that sends tokens]
+    B --> C{Sign-in works on the live UI?}
+    C -- no --> F[Keep auth off and fix]
+    C -- yes --> D[Set AUTH_MODE to required]
+    D --> E{Two user test passes?}
+    E -- no --> R[Set AUTH_MODE back to off]
+    E -- yes --> U[Upload private documents]
+    classDef new fill:#cfe3ff,stroke:#1d4ed8,color:#0b1b3a
+    classDef fail fill:#fecaca,stroke:#b91c1c,color:#450a0a
+    class A,B,C,D,E,U new
+    class F,R fail
+```
+
+Blue is new. Red is a failure path. Explainer: [adr-7-login.html](visuals/adr-7-login.html).
+
+**Context.** The API and the UI both deploy from `main`, one after the other.
+
+**Options.** A. Change both at once. B. A switch on the API.
+
+**Choice.** B. `AUTH_MODE` is `off` or `required`. In `off`, every request acts as one fixed user, `local`. Any other value stops the server at startup. The server prints the mode when it starts.
+
+**Consequences.** Until you set `required`, the app is as open as today.
+
+**Given up.** A simpler config. A wrong value of `off` in production opens the app. Remove the switch after the rollout.
+
+## ADR-12: Limit questions per user per day with a counter row
+
+### Visual Level
+
+```mermaid
+flowchart TD
+    Q[Question from a signed-in user] --> C[Add one to today's counter if under the limit]
+    C --> DB{Database reachable?}
+    DB -- no --> E[Return 503]
+    DB -- yes --> U{Was one added?}
+    U -- no --> L[Return 429]
+    U -- yes --> R[Run guard, search and answer]
+    classDef new fill:#cfe3ff,stroke:#1d4ed8,color:#0b1b3a
+    classDef fail fill:#fecaca,stroke:#b91c1c,color:#450a0a
+    class Q,C,DB,U,R new
+    class E,L fail
+```
+
+Blue is new. Red is a failure path. Explainer: [adr-7-login.html](visuals/adr-7-login.html).
+
+**Context.** With open sign-up, strangers spend your Gemini quota.
+
+**Options.** A. Count in the server's memory. B. Count the rows in `usage_events`. C. One counter row per user per day.
+
+**Choice.** C. One SQL statement adds one only if the count is under the limit. It is **atomic** (two requests at once cannot both take the last question). A loses the count at every restart. B lets two requests both pass, and the event row is written after the request.
+
+The count happens before the guard, so refused and failed questions count too. The day is the UTC date. `DAILY_QUESTION_LIMIT` sets the number.
+
+**Consequences.** Every question now needs the database. If it is down, questions return 503.
+
+**Given up.** Fairness for a user whose question failed. Protection against one person with many Google accounts.

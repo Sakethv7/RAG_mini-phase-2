@@ -39,8 +39,12 @@ export default function Chat() {
     } catch (err) {
       const status = err.response?.status;
       const content =
-        status === 503
-          ? "The safety check is unavailable. Try again in a moment."
+        status === 401
+          ? "Your session ended. Sign out and sign in again."
+          : status === 429
+          ? err.response.data?.detail || "Too many requests."
+          : status === 503
+          ? "A service the app needs is unavailable. Try again in a moment."
           : status === 502
           ? "The model is unavailable right now. Try again."
           : "❌ Network error. Backend not reachable.";
