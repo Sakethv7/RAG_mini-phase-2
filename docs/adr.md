@@ -413,3 +413,45 @@ The count happens before the guard, so refused and failed questions count too. T
 **Consequences.** Every question now needs the database. If it is down, questions return 503.
 
 **Given up.** Fairness for a user whose question failed. Protection against one person with many Google accounts.
+
+## ADR-13: The UI checks the API first and says when the server is waking
+
+Status: approved (2026-12-27).
+
+### Visual Level
+
+```mermaid
+flowchart TD
+    S[Start a check] --> Q{Answer within 3 seconds?}
+    Q -- yes --> R[Send the request]
+    Q -- no --> M[Show the waking message]
+    M --> A[Check again]
+    A --> B{Did the server answer?}
+    B -- yes --> R
+    B -- no --> T{5 minutes passed?}
+    T -- no --> A
+    T -- yes --> X[Show an error and a Try again button]
+    classDef new fill:#cfe3ff,stroke:#1d4ed8,color:#0b1b3a
+    classDef old fill:#e5e7eb,stroke:#6b7280,color:#111827
+    classDef fail fill:#fecaca,stroke:#b91c1c,color:#450a0a
+    class S,Q,M,A,B,T new
+    class R old
+    class X fail
+```
+
+Blue is new. Grey exists today. Red is the failure path. Explainer: [adr-13-server-wake.html](visuals/adr-13-server-wake.html).
+
+**Context.** After a quiet period, the API can take more than 150 s to answer (one run). The UI gives no reason for the wait.
+
+**Options.**
+
+- A. The UI shows a message while the server wakes. Free. The wait stays.
+- B. A scheduled job calls `GET /` every few minutes, so the server does not sleep. It may be free. It uses the monthly free hours, and Render's terms need a check. Not tested.
+- C. Pay for an instance that does not sleep. It costs money each month.
+- D. Make the app start faster. We do not know yet that the app start is slow.
+
+**Choice.** A. It helps the user in every case, also when the server is slow for another reason. B or C can come later, and A still works with them.
+
+**Consequences.** Send and Upload wait for the check. The typed question is already in the chat, and the UI sends it when the server answers.
+
+**Given up.** A shorter wait. Also one extra request before each question and upload.

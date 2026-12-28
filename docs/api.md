@@ -273,3 +273,62 @@ Deleting a user removes their rows here, but not their chunks or files. That cle
 ## Open questions
 
 1. Should `/ask` and `/ask/verified` stay? Both skip the guard, and `/ask/verified` makes several Gemini calls but counts as one question. With open sign-up, I propose removing both.
+
+---
+
+# Part 3: Server wake-up
+
+Status: built.
+
+## Visual Level
+
+```mermaid
+flowchart TD
+    B[Banner reads the status] --> W[Wake check in server.js]
+    C[Chat and upload wait for it] --> W
+    W --> H[Call the health route]
+    H --> Q{Body says ok?}
+    Q -- yes --> Y[Resolve]
+    Q -- no, time left --> H
+    Q -- no, 5 minutes passed --> N[Reject]
+    classDef old fill:#e5e7eb,stroke:#6b7280,color:#111827
+    classDef new fill:#cfe3ff,stroke:#1d4ed8,color:#0b1b3a
+    classDef fail fill:#fecaca,stroke:#b91c1c,color:#450a0a
+    class H old
+    class B,W,C,Q,Y new
+    class N fail
+```
+
+Blue is new. Grey exists today. Red is the failure path.
+
+## HTTP
+
+No change on the server. The UI uses `GET /`, which returns `{"status": "ok", "message": "RAG server running"}`. The UI calls it with `fetch` and sends no token.
+
+## JavaScript
+
+```js
+// rag-ui/src/server.js
+export const API_BASE;                  // moved here from Chat.jsx and UploadNotes.jsx
+export function waitForServer();        // Promise<void>. Rejects after 5 minutes.
+export function useServerStatus();      // "checking" | "ready" | "waking" | "failed"
+```
+
+## Timings
+
+| Name | Value | Why |
+|---|---|---|
+| Show the message after | 3 s | An awake server answered in 0.2 s |
+| One attempt | 10 s | A hung request does not block the next one |
+| Pause between attempts | 3 s | Few extra requests |
+| Give up after | 5 min | The measured wait was close to 3 min |
+
+## Invariants
+
+1. Only one wake check runs at a time.
+2. The wake check never sends the user's token.
+3. A question or upload is sent at most once.
+
+## Open questions
+
+1. A browser may block the reply that Render sends while the server wakes. The design treats that as "not ready" and tries again. Not tested on Render.
