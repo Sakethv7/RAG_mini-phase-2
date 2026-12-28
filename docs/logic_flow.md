@@ -173,3 +173,75 @@ stateDiagram-v2
 
 1. Should the event row store the question text? I propose no. The table records who, what route, status and time.
 2. `logs/decisions.jsonl` already stores question text. With other users, decide how long to keep it.
+
+---
+
+# Part 3: Server wake-up
+
+Status: built.
+
+## Visual Level
+
+```mermaid
+flowchart TD
+    U[User clicks Send or Upload] --> C[Check that the API answers]
+    C --> Q{Answered within 5 minutes?}
+    Q -- yes --> S[Send the request]
+    S --> OK{Did it succeed?}
+    OK -- yes --> A[Show the result]
+    OK -- no --> E[Show the error as today]
+    Q -- no --> X[Say the server did not answer]
+    classDef old fill:#e5e7eb,stroke:#6b7280,color:#111827
+    classDef new fill:#cfe3ff,stroke:#1d4ed8,color:#0b1b3a
+    classDef fail fill:#fecaca,stroke:#b91c1c,color:#450a0a
+    class U,S,OK,A old
+    class C,Q new
+    class E,X fail
+```
+
+Blue is new. Grey exists today. Red is a failure path.
+
+## One wake check
+
+1. If a check already runs, join it. Do not start a second one.
+2. Send `GET /`. Give up on this attempt after 10 s.
+3. The attempt succeeds only if the body says `"status": "ok"`.
+4. If 3 s pass with no success, set the status to `waking`. The banner appears.
+5. After a failed attempt, wait 3 s and try again.
+6. On success, set the status to `ready`. The banner disappears.
+7. After 5 minutes with no success, set the status to `failed`. Every waiting request gets an error.
+
+## Status
+
+```mermaid
+stateDiagram-v2
+    [*] --> checking: page loads
+    checking --> ready: answer within 3 s
+    checking --> waking: 3 s pass
+    waking --> ready: answer
+    waking --> failed: 5 minutes pass
+    failed --> checking: Try again, Send or Upload
+    ready --> checking: Send or Upload
+```
+
+The banner shows only in `waking` and `failed`.
+
+## Failure behavior
+
+| Case | What the user sees |
+|---|---|
+| Server asleep | "The server is waking up. This can take 3 minutes." |
+| No answer after 5 minutes | "The server did not answer." and a Try again button. A waiting question gets the same text in the chat. |
+| Server answers the check, then the request fails | The same error texts as today |
+| No internet | The waking message, then the error after 5 minutes |
+
+## How to check it
+
+1. Run the UI locally with the API stopped. The waking message appears after 3 s.
+2. Ask a question, then start the API. The message goes away and the answer arrives.
+3. Keep the API stopped for 5 minutes. The error and the button appear.
+
+## Open questions
+
+1. The text says 3 minutes. It comes from one run. Change it after more runs.
+2. With no internet, the message wrongly blames the server. I did not design a separate check for that.

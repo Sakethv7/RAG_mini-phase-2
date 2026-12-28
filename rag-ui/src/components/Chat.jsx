@@ -1,9 +1,7 @@
 import { useState, useRef, useEffect } from "react";
 import axios from "axios";
 import ReactMarkdown from "react-markdown";
-
-const API_BASE =
-  import.meta.env.VITE_API_BASE || "http://localhost:8000";
+import { API_BASE, NO_ANSWER, waitForServer } from "../server";
 
 export default function Chat() {
   const [messages, setMessages] = useState([]);
@@ -24,6 +22,7 @@ export default function Chat() {
     setLoading(true);
 
     try {
+      await waitForServer();
       const res = await axios.post(`${API_BASE}/ask/guarded`, {
         question: userMsg.content,
       });
@@ -39,7 +38,9 @@ export default function Chat() {
     } catch (err) {
       const status = err.response?.status;
       const content =
-        status === 401
+        err.message === NO_ANSWER
+          ? `${NO_ANSWER} Try again.`
+          : status === 401
           ? "Your session ended. Sign out and sign in again."
           : status === 429
           ? err.response.data?.detail || "Too many requests."

@@ -1,7 +1,6 @@
 import { useState } from "react";
 import axios from "axios";
-
-const API_BASE = import.meta.env.VITE_API_BASE || "http://localhost:8000";
+import { API_BASE, NO_ANSWER, waitForServer } from "../server";
 
 export default function UploadNotes() {
   const [file, setFile] = useState(null);
@@ -18,10 +17,14 @@ export default function UploadNotes() {
     form.append("file", file);
 
     try {
+      await waitForServer();
       await axios.post(`${API_BASE}/upload`, form);
       setStatus("✅ Document indexed successfully");
     } catch (err) {
-      const msg = err?.response?.data?.detail || "Upload failed";
+      const msg =
+        err.message === NO_ANSWER
+          ? NO_ANSWER
+          : err?.response?.data?.detail || "Upload failed";
       setStatus(`❌ ${msg}`);
     }
     setUploading(false);

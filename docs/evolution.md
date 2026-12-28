@@ -34,6 +34,60 @@ Append only. Never delete or reword an old entry. Change only its status line. E
 - **Status:** current.
 - **ADR:** 7 to 12.
 
+### E4 (2026-12-27): Login is live, but the API cannot write to the database
+
+- **Came from:** E3. First check of the deployed app.
+- **Evidence:** `usage_events` has 0 rows after live requests that must write one (measured). The Supabase pooler log shows `password authentication failed` from 03:11 to 03:35 UTC (measured). A wrong password in `DATABASE_URL` on Render is the likely cause (inferred).
+- **Against:** none found. The UI, the API, the signing keys, the Google redirect and Qdrant respond.
+- **Limit:** Render logs and variables were not read. The log shows no pooler error for the requests after 16:00 UTC, so the current error text is not known.
+- **Status:** replaced by E5.
+- **ADR:** 9, 10.
+
+### E5 (2026-12-27): The live API now writes to the database
+
+- **Came from:** E4. The owner reset the database password and updated `DATABASE_URL` on Render.
+- **Evidence:** one `usage_events` row for `GET /me` at 17:36 UTC, and the pooler log shows an authenticated connection (measured). This confirms the wrong password of E4.
+- **Against:** none found.
+- **Limit:** only a request without sign-in was tested. Upload, ask, the daily limit and the two-user check are not tested live.
+- **Status:** replaced by E6.
+- **ADR:** 9, 10.
+
+### E6 (2026-12-27): Login, upload, ask and user separation work on the live app
+
+- **Came from:** E5.
+- **Evidence:** one account uploaded a one-chunk test file and got the correct answer. A second account asked the same question and got "No relevant information found" (measured, one run).
+- **Against:** the second account's question waited while the API was not responding. A free-tier cold start is the likely cause (inferred).
+- **Limit:** one small text file and two accounts of the same owner. The daily limit and PDF upload are not tested live.
+- **Status:** current.
+- **ADR:** 7 to 12.
+
+### E7 (2026-12-28): After idle time, the live API can take more than 150 seconds to answer
+
+- **Came from:** E6, which only inferred a slow start.
+- **Evidence:** the first request to `/` got no response in 150 s. The next request (`/me`) answered in 18.6 s, and the one after in 0.19 s. The UI page answered in 0.11 s (measured, one run, time in UTC).
+- **Against:** none found. An earlier first response took about 84 s on 2026-12-27.
+- **Limit:** the Render logs were not read. The free-tier sleep is the likely cause (inferred). A slow app startup is not ruled out.
+- **Status:** replaced by E8.
+- **ADR:** none.
+
+### E8 (2026-12-28): The slow start comes from the free-tier sleep
+
+- **Came from:** E7. The owner shared the Render logs.
+- **Evidence:** the service shut down 15 minutes after the last request, twice (measured, from the logs). In one wake, the start command ran about 135 s after my first request, and the first answer came 34 s later, about 169 s in total (measured, one run).
+- **Against:** none found. The app start is part of the wait, but the smaller part.
+- **Limit:** one timed wake. The log times have no time zone, and I matched them to my test as UTC-5 (inferred).
+- **Status:** current.
+- **ADR:** 13.
+
+### E9 (2026-12-28): The wake-up message works against a fake API
+
+- **Came from:** E8 and ADR-13.
+- **Evidence:** UI lint and build pass. In a browser, a question asked during the sleep was sent once after the wake. After the 5-minute limit, the question and the upload showed an error and were not sent. "Try again" cleared the error (measured, one run).
+- **Against:** none found.
+- **Limit:** a fake API on the local machine, and the page clock moved forward to reach 5 minutes. Not tested on Render, with sign-in, or with a successful upload.
+- **Status:** current.
+- **ADR:** 13.
+
 ## Open
 
 - Does Gemini read scanned contract pages accurately enough? Not tested.

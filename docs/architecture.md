@@ -195,3 +195,68 @@ The sign-in screen says that questions and retrieved text go to outside services
 3. **Upload limits?** The question limit does not cover uploads, which use embedding quota and storage. I propose 5 files a day, 5 MB each. This is not in the design yet.
 4. **Free tier limits.** Supabase may pause idle free projects. Check the current rule.
 5. **Delete a document?** I left it out to keep this change small.
+
+---
+
+# Part 3: Server wake-up message
+
+Status: approved and built (2026-12-27). Tested locally with a fake API. Not deployed.
+
+## Visual Level
+
+```mermaid
+flowchart TD
+    P[Open the page] --> H[Check that the API answers]
+    H --> Q{Answer within 3 seconds?}
+    Q -- yes --> R[Send requests as today]
+    Q -- no --> M[Show the waking message]
+    M --> W{Answer within 5 minutes?}
+    W -- yes --> R
+    W -- no --> X[Show an error and a Try again button]
+    classDef old fill:#e5e7eb,stroke:#6b7280,color:#111827
+    classDef new fill:#cfe3ff,stroke:#1d4ed8,color:#0b1b3a
+    classDef fail fill:#fecaca,stroke:#b91c1c,color:#450a0a
+    class P,R old
+    class H,Q,M,W new
+    class X fail
+```
+
+Blue is new. Grey exists today. Red is the failure path. The UI checks the API first, and tells the user when it must wait.
+
+## The problem
+
+The UI loads in 0.1 s. After a quiet period, the API did not answer for more than 150 s (one run, `evolution.md` E7). The user sees "Thinking…" or nothing, and may think the app is broken.
+
+## Terms
+
+- **Cold start**: the wait while a stopped server starts again.
+- **Health route**: a small route that only says the server runs. Ours is `GET /`. It needs no sign-in and writes nothing to the database.
+
+## Complexity tier
+
+**No change.** One React app and one API service. This change is in the UI only. It adds no service and no server code.
+
+## Components
+
+| Component | File | Role | State |
+|---|---|---|---|
+| Wake check | `rag-ui/src/server.js` | Check the health route until it answers. Hold the current status. | New |
+| Banner | `rag-ui/src/components/ServerStatus.jsx` | Show the waking message or the error | New |
+| App | `rag-ui/src/App.jsx` | Place the banner above the sign-in screen | Changed |
+| Chat and upload | `Chat.jsx`, `UploadNotes.jsx` | Wait for the check before each request | Changed |
+
+## Data flow
+
+1. The page loads and starts one wake check. This request also starts a sleeping server, so the wait begins before the user signs in.
+2. The banner reads the status of that check.
+3. Before a question or an upload, the UI runs the check again. A tab can stay open long enough for the server to sleep.
+4. When the server answers, the UI sends the request as today.
+
+## Tradeoffs
+
+The message explains the wait. It does not make the server start faster. Each question and upload costs one extra small request (0.2 s measured on an awake server).
+
+## Open questions
+
+1. Answered by the Render logs (`evolution.md` E8): the service sleeps 15 minutes after the last request. In one wake, about 135 s passed before the start command and 34 s after it.
+2. Part 2 above still says "Not deployed. Not tested against Supabase." That is out of date (`evolution.md` E6). I did not edit the old text.
