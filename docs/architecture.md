@@ -260,3 +260,87 @@ The message explains the wait. It does not make the server start faster. Each qu
 
 1. Answered by the Render logs (`evolution.md` E8): the service sleeps 15 minutes after the last request. In one wake, about 135 s passed before the start command and 34 s after it.
 2. Part 2 above still says "Not deployed. Not tested against Supabase." That is out of date (`evolution.md` E6). I did not edit the old text.
+
+---
+
+# Part 4: Move to the `google-genai` SDK
+
+Status: DRAFT for review (2026-12-29). No implementation code exists yet.
+
+## Visual Level
+
+```mermaid
+flowchart TD
+    A[App needs Gemini] --> C[Call one shared google-genai client]
+    C --> Q{Did Gemini answer?}
+    Q -- no, quota on upload --> R[Return 429]
+    Q -- no, other error --> E[Return the same error code as today]
+    Q -- yes, embedding --> N[Cut to 768 numbers and normalize]
+    N --> S[Search or store in Qdrant]
+    Q -- yes, chat --> T{Is there any text?}
+    T -- no --> E
+    T -- yes --> O[Use the text]
+    classDef old fill:#e5e7eb,stroke:#6b7280,color:#111827
+    classDef new fill:#cfe3ff,stroke:#1d4ed8,color:#0b1b3a
+    classDef fail fill:#fecaca,stroke:#b91c1c,color:#450a0a
+    class A,N,S,O old
+    class C,Q,T new
+    class R,E fail
+```
+
+Blue is new or changed. Grey exists today. Red is a failure path. Only the library that talks to Gemini changes. The models, the vectors and the HTTP codes stay the same.
+
+## The problem
+
+Google ended support for the `google-generativeai` package. The Render log warns about it at `rag_simple.py:14`. The new package is `google-genai`.
+
+## Terms
+
+- **SDK** (software development kit): a library that calls a service for you.
+- **Client**: one object that holds the API key and the HTTP connections. The new SDK uses it for every call. The old SDK kept the key in a global setting.
+- **Embedding**: a list of numbers that stands for a text. Two texts with a close meaning get close lists.
+- **Cosine similarity**: a score for how close two lists point. 1.0 means the same direction.
+
+## Complexity tier
+
+**No change.** One FastAPI service with managed dependencies. This change swaps one library. A wrapper layer around the SDK is more than two call types need.
+
+## Every use of the old packages
+
+| File | Use today | Change |
+|---|---|---|
+| `rag_simple.py` | `configure`, `GenerativeModel`, `embed_content`, `.text` | Move to the client |
+| `rag_simple.py` | imports `google.api_core.exceptions`, never uses it | Delete the import |
+| `server.py` | catches `google_exceptions.ResourceExhausted` on upload | Catch the new error with code 429 |
+| `requirements.txt` | `google-generativeai` | `google-genai`, exact version |
+| `tests/evidence_run.py` | wraps SDK calls to count them | Wrap the client calls |
+| `tests/eval_decisions.py` | `GenerativeModel`, `ResourceExhausted` | Move to the client |
+| `README.md` | names the retired model `embedding-001` | Name `gemini-embedding-001` |
+
+`decisions.py` does not import the SDK. It gets an `llm` function from the caller. `tests/time_gemini_guard.py` calls the REST API directly. `tests/test_decisions.py` and `tests/test_qdrant_store.py` use no SDK. These four files do not change.
+
+`google-api-core` came in only with the old package. `google-genai` does not install it. So each import of it must go, or the server does not start.
+
+## Vector compatibility
+
+The stored vectors must stay usable. I checked this on 2026-12-29, read-only. I embedded the text of each stored chunk with `google-genai` 2.0.1 and compared it with the vector in Qdrant.
+
+| Setting | Lowest cosine |
+|---|---|
+| No `task_type`, 768 numbers (the plan) | 1.000000 |
+| `task_type=RETRIEVAL_DOCUMENT` (control) | 0.923165 |
+
+The collection holds 768 numbers per vector, cosine distance, and **2 points**. The control shows that the check can see a difference. So we re-embed nothing, and we must not add a `task_type`.
+
+## Data flow
+
+The data flow does not change. `embed` still sends up to 100 texts per request, asks for 768 numbers and normalizes them.
+
+## Tradeoffs
+
+We take a new error type and a new text rule. The new SDK returns no text where the old one raised an error (see `logic_flow.md`).
+
+## Open questions
+
+1. "Quota errors return 429" is true today only for `/upload`. On `/ask`, a Gemini quota error gives 500. On `/ask/guarded`, it gives 503 from the guard step or 502 from a later step. I propose to keep these codes here and to change them separately.
+2. The check covers 2 chunks, because the collection has only 2. Is that enough for you?

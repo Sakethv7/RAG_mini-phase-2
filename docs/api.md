@@ -332,3 +332,75 @@ export function useServerStatus();      // "checking" | "ready" | "waking" | "fa
 ## Open questions
 
 1. A browser may block the reply that Render sends while the server wakes. The design treats that as "not ready" and tries again. Not tested on Render.
+
+---
+
+# Part 4: `google-genai` interfaces
+
+Status: DRAFT for review (2026-12-29). This part replaces the sentence in Part 1 that names `self.chat_model.generate_content`.
+
+## Visual Level
+
+```mermaid
+flowchart TD
+    A[ask functions] --> G[_generate]
+    I[ingest_text and retrieve] --> E[embed]
+    G --> C[One genai.Client]
+    E --> C
+    C --> Q{Gemini error?}
+    Q -- yes --> X[errors.APIError with a code]
+    Q -- no --> O[Return text or vectors]
+    classDef old fill:#e5e7eb,stroke:#6b7280,color:#111827
+    classDef new fill:#cfe3ff,stroke:#1d4ed8,color:#0b1b3a
+    classDef fail fill:#fecaca,stroke:#b91c1c,color:#450a0a
+    class A,I,E,O old
+    class G,C,Q new
+    class X fail
+```
+
+Blue is new or changed. Grey exists today. Red is the failure path.
+
+## HTTP
+
+No change to routes, bodies or codes, except one case: a blocked or empty answer on `/ask/guarded` returns 502, not 400.
+
+## Python
+
+```python
+# rag_simple.py
+from google import genai
+from google.genai import types
+
+class SimpleRAG:
+    client: genai.Client  # genai.Client(api_key=..., http_options=types.HttpOptions(timeout=120_000))
+
+    def _generate(self, prompt: str, system: str | None = None) -> str: ...  # new
+    def embed(self, texts: list[str]) -> np.ndarray: ...  # same signature, shape (n, 768), unit length
+```
+
+`chat_model` goes away. `decisions.py` still receives `llm: Callable[[str], str]`, which is now `self._generate`.
+
+```python
+# server.py, index_file
+from google.genai import errors
+
+except errors.APIError as e:
+    if e.code == 429:
+        raise HTTPException(status_code=429, detail="Gemini embedding quota exceeded. Add billing or wait and retry.")
+    raise HTTPException(status_code=500, detail=f"Embedding failed: {e}")
+```
+
+## Configuration
+
+No new variable. `GOOGLE_API_KEY`, `GEMINI_MODEL`, `GEMINI_EMBED_MODEL` and `GEMINI_EMBED_DIM` keep their names and defaults. The `models/` prefix works as it is.
+
+## Invariants
+
+1. Embedding requests send no `task_type`. A change here needs a re-embed of every chunk.
+2. Every vector has 768 numbers and length 1.
+3. `_generate` returns a non-empty string or raises. It never raises `ValueError`.
+4. Only `rag_simple.py` creates a client.
+
+## Open questions
+
+See `architecture.md` Part 4.

@@ -455,3 +455,73 @@ Blue is new. Grey exists today. Red is the failure path. Explainer: [adr-13-serv
 **Consequences.** Send and Upload wait for the check. The typed question is already in the chat, and the UI sends it when the server answers.
 
 **Given up.** A shorter wait. Also one extra request before each question and upload.
+
+---
+
+The ADRs below cover the SDK move. Status: DRAFT for review (2026-12-29). One level 3 explainer covers ADR-14 and ADR-15.
+
+## ADR-14: Move to `google-genai` and keep the same embedding request
+
+### Visual Level
+
+```mermaid
+flowchart TD
+    A[Install google-genai] --> B[Embed the stored chunk texts]
+    B --> C{Does each match its stored vector?}
+    C -- yes --> D[Keep the Qdrant collection]
+    C -- no --> E[Stop and report before any deploy]
+    D --> F[Remove the old package]
+    classDef new fill:#cfe3ff,stroke:#1d4ed8,color:#0b1b3a
+    classDef fail fill:#fecaca,stroke:#b91c1c,color:#450a0a
+    class A,B,C,D,F new
+    class E fail
+```
+
+Blue is new. Red is the failure path. Explainer: [adr-14-genai-sdk.html](visuals/adr-14-genai-sdk.html).
+
+**Context.** Support for `google-generativeai` ended. Qdrant holds vectors that the old SDK made.
+
+**Options.**
+- A. Stay on the old package. No work now. No fixes later.
+- B. Move to `google-genai`, Google's replacement.
+- C. Drop the SDK and call the REST API with `httpx`.
+
+**Choice.** B. The request stays the same: model `gemini-embedding-001`, `output_dimensionality=768`, no `task_type`. We pin an exact version. At build time we take the newest 2.x, and we run the vector check again with that version. C would make us write the batch, error and response code ourselves.
+
+**Consequences.** One client object replaces the global `configure` call. No re-embed. The match is measured on 2 chunks (`architecture.md` Part 4).
+
+**Given up.** A smaller dependency list (C). The default `task_type` setting stays. `RETRIEVAL_DOCUMENT` and `RETRIEVAL_QUERY` may improve search, but they need a re-embed and a test.
+
+## ADR-15: Keep today's error codes, with a time limit and no retries
+
+### Visual Level
+
+```mermaid
+flowchart TD
+    A[Call Gemini] --> Q{Answer within 120 seconds?}
+    Q -- no --> E[Return the route's error code]
+    Q -- yes --> K{Is it a quota error?}
+    K -- yes, upload --> R[Return 429]
+    K -- yes, ask --> E
+    K -- no --> T{Is there a usable result?}
+    T -- no --> E
+    T -- yes --> O[Continue the request]
+    classDef new fill:#cfe3ff,stroke:#1d4ed8,color:#0b1b3a
+    classDef old fill:#e5e7eb,stroke:#6b7280,color:#111827
+    classDef fail fill:#fecaca,stroke:#b91c1c,color:#450a0a
+    class Q,K,T new
+    class A,O old
+    class R,E fail
+```
+
+Blue is new or changed. Grey exists today. Red is a failure path. Explainer: [adr-14-genai-sdk.html](visuals/adr-14-genai-sdk.html).
+
+**Context.** The new SDK reports a quota error as `ClientError` with `code == 429`. With default options it has no time limit and makes one attempt.
+
+**Options.** A. Set a time limit of 120 s and no retries. B. Add SDK retries. C. Keep all defaults.
+
+**Choice.** A. A hung call must not hold a request forever. A retry on a quota error spends more quota and makes the user wait. A chat response with no text raises `RuntimeError`, not `ValueError`, because `server.py` turns `ValueError` into 400.
+
+**Consequences.** A blocked answer on `/ask/guarded` changes from 400 to 502. That is a failure of the model call, not of the question.
+
+**Given up.** Automatic recovery from a short outage. I did not check what the old SDK retried by default.

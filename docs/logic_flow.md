@@ -245,3 +245,73 @@ The banner shows only in `waking` and `failed`.
 
 1. The text says 3 minutes. It comes from one run. Change it after more runs.
 2. With no internet, the message wrongly blames the server. I did not design a separate check for that.
+
+---
+
+# Part 4: Gemini calls on `google-genai`
+
+Status: DRAFT for review (2026-12-29).
+
+## Visual Level
+
+```mermaid
+flowchart TD
+    S[Server starts] --> K{Is the API key set?}
+    K -- no --> X[Stop with an error]
+    K -- yes --> C[Create one client]
+    C --> R[Handle a request]
+    R --> G[Call Gemini]
+    G --> Q{Did the call fail?}
+    Q -- quota on upload --> A[Return 429]
+    Q -- other failure --> E[Return the route's error code]
+    Q -- no --> T{Is the result empty?}
+    T -- yes --> E
+    T -- no --> O[Return the answer]
+    classDef old fill:#e5e7eb,stroke:#6b7280,color:#111827
+    classDef new fill:#cfe3ff,stroke:#1d4ed8,color:#0b1b3a
+    classDef fail fill:#fecaca,stroke:#b91c1c,color:#450a0a
+    class S,K,R,O old
+    class C,G,Q,T new
+    class X,A,E fail
+```
+
+Blue is new or changed. Grey exists today. Red is a failure path.
+
+## Startup
+
+1. `SimpleRAG` reads `GOOGLE_API_KEY`. If it is missing, the server stops, as today.
+2. It creates one client with the key and a 120 s time limit. It keeps the client on `self`.
+
+## Embed
+
+1. Split the texts into groups of 100.
+2. Call `client.models.embed_content` with `output_dimensionality=768`.
+3. Read `values` from each item, in order.
+4. Normalize each vector to length 1. The raw length is about 0.58 (measured).
+
+## Chat
+
+1. Call `client.models.generate_content`.
+2. The answer path adds the system instruction in the call config. The guard, route and chat prompts do not add it, as today.
+3. If `response.text` is empty, raise `RuntimeError`.
+
+## Failure behavior
+
+| Failure | `/upload` | `/ask` and `/ask/verified` | `/ask/guarded` guard step | `/ask/guarded` later steps |
+|---|---|---|---|---|
+| Quota (429) | 429 | 500 | 503 | 502 |
+| Other API error or time limit | 500 | 500 | 503 | 502 |
+| Empty text | not used | 500 | 503 | 502 |
+
+Exceptions from today's behavior:
+
+- A route or rerank error still falls back (`LOOKUP`, cosine order). It does not fail the request.
+- A `CHAT` reply uses the later-steps column.
+- Empty text on an answer step was a `ValueError` in the old SDK, so `/ask/guarded` returned 400. It now returns 502.
+
+## Check before deploy
+
+1. Install `requirements.txt` in a clean environment. Skip `sentence-transformers`, which the tests do not use.
+2. Run the tests. New tests replace the client and check: 768 numbers, no `task_type`, quota on upload gives 429, empty text raises.
+3. Run the vector check against Qdrant through the new `SimpleRAG.embed`. Every cosine must be 0.9999 or more.
+4. After the deploy, upload one file and ask one question. Read the Render log for the old warning.
