@@ -21,8 +21,7 @@ os.environ.update({"GUARD_BACKEND": BACKEND, "ROUTE_BACKEND": BACKEND, "RERANK_B
                    "DECISION_LOG": os.path.join(ROOT, "logs", "evidence_decisions.jsonl")})
 os.environ.setdefault("LOCAL_LLM_MODEL", "qwen3:8b")
 
-import google.generativeai as genai  # noqa: E402
-from google.api_core.exceptions import ResourceExhausted  # noqa: E402
+from google.genai import errors  # noqa: E402
 
 import decisions  # noqa: E402
 from rag_simple import SimpleRAG  # noqa: E402
@@ -30,27 +29,27 @@ from rag_simple import SimpleRAG  # noqa: E402
 N = {"attack": 4, "off_topic": 3, "chat": 3, "lookup": 3}
 count = {"chat_ok": 0, "chat_429": 0, "embed": 0}
 
-_gen = genai.GenerativeModel.generate_content
-_emb = genai.embed_content
 
+def count_calls(rag: SimpleRAG) -> None:
+    """Wrap the client calls of this app instance to count them."""
+    gen, emb = rag.client.models.generate_content, rag.client.models.embed_content
 
-def counted_gen(self, *a, **k):
-    try:
-        out = _gen(self, *a, **k)
-    except ResourceExhausted:
-        count["chat_429"] += 1
-        raise
-    count["chat_ok"] += 1
-    return out
+    def counted_gen(**k):
+        try:
+            out = gen(**k)
+        except errors.APIError as e:
+            if e.code == 429:
+                count["chat_429"] += 1
+            raise
+        count["chat_ok"] += 1
+        return out
 
+    def counted_emb(**k):
+        count["embed"] += 1
+        return emb(**k)
 
-def counted_emb(*a, **k):
-    count["embed"] += 1
-    return _emb(*a, **k)
-
-
-genai.GenerativeModel.generate_content = counted_gen
-genai.embed_content = counted_emb
+    rag.client.models.generate_content = counted_gen
+    rag.client.models.embed_content = counted_emb
 
 
 def pick() -> list:
@@ -71,7 +70,9 @@ def run(fn, question):
         start = time.monotonic()
         try:
             out = fn(question)
-        except ResourceExhausted:
+        except errors.APIError as e:
+            if e.code != 429:
+                raise
             time.sleep(20)
             continue
         except decisions.GuardUnavailable as e:
@@ -84,6 +85,7 @@ def run(fn, question):
 
 def main():
     rag = SimpleRAG()
+    count_calls(rag)
     if BACKEND == "local":
         decisions.local_llm("warm up")  # load the model once, keep it out of the timings
     rows = []

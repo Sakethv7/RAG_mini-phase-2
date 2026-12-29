@@ -5,7 +5,7 @@ pydantic
 numpy
 pypdf
 python-dotenv
-google-generativeai
+google-genai==2.34.0
 httpx
 sentence-transformers
 qdrant-client==1.12.0

@@ -12,7 +12,7 @@ import time
 import psycopg
 import boto3
 from botocore.exceptions import BotoCoreError, ClientError
-from google.api_core import exceptions as google_exceptions
+from google.genai import errors as genai_errors
 
 app = FastAPI()
 
@@ -160,11 +160,13 @@ def index_file(file: UploadFile, safe_name: str, owner_id: str) -> int:
         return rag.ingest_text(text, source=safe_name, owner_id=owner_id)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
-    except google_exceptions.ResourceExhausted:
-        raise HTTPException(
-            status_code=429,
-            detail="Gemini embedding quota exceeded. Add billing or wait and retry.",
-        )
+    except genai_errors.APIError as e:
+        if e.code == 429:
+            raise HTTPException(
+                status_code=429,
+                detail="Gemini embedding quota exceeded. Add billing or wait and retry.",
+            )
+        raise HTTPException(status_code=500, detail=f"Embedding failed: {e}")
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Embedding failed: {e}")
 
