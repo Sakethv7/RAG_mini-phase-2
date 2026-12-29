@@ -265,7 +265,7 @@ The message explains the wait. It does not make the server start faster. Each qu
 
 # Part 4: Move to the `google-genai` SDK
 
-Status: DRAFT for review (2026-12-29). No implementation code exists yet.
+Status: approved and built (2026-12-29) with `google-genai` 2.34.0. Not deployed. The vector check passed again on that version.
 
 ## Visual Level
 

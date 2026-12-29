@@ -250,7 +250,7 @@ The banner shows only in `waking` and `failed`.
 
 # Part 4: Gemini calls on `google-genai`
 
-Status: DRAFT for review (2026-12-29).
+Status: approved and built (2026-12-29). Check 4 is open until the deploy.
 
 ## Visual Level
 

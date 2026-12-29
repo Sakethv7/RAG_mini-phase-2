@@ -4,15 +4,15 @@ import os
 import re
 import json
 import hashlib
-from typing import List
+from typing import List, Optional
 from dataclasses import asdict
 from datetime import datetime
 
 import numpy as np
 from dotenv import load_dotenv
 from pypdf import PdfReader
-import google.generativeai as genai
-from google.api_core import exceptions as google_exceptions
+from google import genai
+from google.genai import types
 from qdrant_client import QdrantClient
 from qdrant_client.http import models as qmodels
 
@@ -300,6 +300,15 @@ class QdrantVectorStore:
         return sorted(seen.values(), key=lambda x: x["source"])
 
 
+SYSTEM_PROMPT = (
+    "You are a document analysis assistant.\n"
+    "Use ONLY the provided context chunks.\n"
+    "Be concise and helpful. Provide summaries or answers based on the question.\n"
+    "If asked for playful or creative phrasing, you may add light, non-abusive humor; never be insulting or harmful.\n"
+    "Avoid speculation; if information is missing, say so clearly."
+)
+
+
 # =========================
 # SimpleRAG (Gemini)
 # =========================
@@ -344,7 +353,8 @@ class SimpleRAG:
             self.index_embed_model = self.local_embed_model
             self.embed_dim = None
 
-        genai.configure(api_key=api_key)
+        # One client for all Gemini calls. 120 s limit (ms), no retries (ADR-15).
+        self.client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=120_000))
 
         if self.vector_backend == "qdrant":
             if not (self.qdrant_url and self.qdrant_api_key):
@@ -366,17 +376,6 @@ class SimpleRAG:
             self._check_index_matches_embedder()
 
         self._local_encoder = None
-
-        self.chat_model = genai.GenerativeModel(
-            model_name=self.chat_model_name,
-            system_instruction=(
-                "You are a document analysis assistant.\n"
-                "Use ONLY the provided context chunks.\n"
-                "Be concise and helpful. Provide summaries or answers based on the question.\n"
-                "If asked for playful or creative phrasing, you may add light, non-abusive humor; never be insulting or harmful.\n"
-                "Avoid speculation; if information is missing, say so clearly."
-            )
-        )
 
     # -------- Metadata --------
 
@@ -418,6 +417,18 @@ class SimpleRAG:
         self.store._save()
         self._save_meta()
 
+    # -------- Gemini chat --------
+
+    def _generate(self, prompt: str, system: Optional[str] = None) -> str:
+        config = types.GenerateContentConfig(system_instruction=system) if system else None
+        text = self.client.models.generate_content(
+            model=self.chat_model_name, contents=prompt, config=config
+        ).text
+        if not text:
+            # Not ValueError: server.py turns that into 400.
+            raise RuntimeError("Gemini returned no text")
+        return text
+
     # -------- Embeddings --------
 
     def embed(self, texts: List[str]) -> np.ndarray:
@@ -429,12 +440,13 @@ class SimpleRAG:
             # free-tier 100 requests/minute quota.
             for i in range(0, len(texts), 100):
                 try:
-                    r = genai.embed_content(
+                    # No task_type: stored vectors were made without one (ADR-14).
+                    r = self.client.models.embed_content(
                         model=self.embed_model_name,
-                        content=texts[i:i + 100],
-                        output_dimensionality=self.embed_dim,
+                        contents=texts[i:i + 100],
+                        config=types.EmbedContentConfig(output_dimensionality=self.embed_dim),
                     )
-                    vectors.extend(r["embedding"])
+                    vectors.extend(e.values for e in r.embeddings)
                 except Exception as e:
                     print(f"❌ Gemini embedding failed at chunk {i}: {e}")
                     raise
@@ -530,8 +542,7 @@ Formatting rules (must follow):
 - If context is insufficient, say so explicitly. Avoid speculation.
 """
 
-        resp = self.chat_model.generate_content(prompt)
-        return resp.text.strip()
+        return self._generate(prompt, SYSTEM_PROMPT).strip()
 
     def ask_guarded(self, question: str, owner_id: str) -> dict:
         """
@@ -544,8 +555,7 @@ Formatting rules (must follow):
             raise ValueError("Question is empty or too long")
 
         # No system instruction: it would bias the classification and chat prompts.
-        plain = genai.GenerativeModel(model_name=self.chat_model_name)
-        llm = lambda p: plain.generate_content(p).text
+        llm = self._generate
 
         trace = []
         g = guard(question, llm)
@@ -575,9 +585,9 @@ Formatting rules (must follow):
                     "refused": None, "found": False, "sources": [], "trace": trace}
 
         context_text = "\n\n".join(f"[{c['source']}]\n{c['text']}" for c in contexts)
-        answer = self.chat_model.generate_content(
-            f"\nQuestion:\n{question}\n\nContext:\n{context_text}\n"
-        ).text.strip()
+        answer = self._generate(
+            f"\nQuestion:\n{question}\n\nContext:\n{context_text}\n", SYSTEM_PROMPT
+        ).strip()
         sources = [{"source": c["source"], "chunk_id": c["chunk_id"], "score": round(c["score"], 3)}
                    for c in contexts]
         return {"answer": answer, "refused": None, "found": True, "sources": sources, "trace": trace}
@@ -615,16 +625,18 @@ Formatting rules (must follow):
         )
 
         # Step 1: initial answer
-        initial_answer = self.chat_model.generate_content(
-            f"Question:\n{question}\n\nContext:\n{context_text}"
-        ).text.strip()
+        initial_answer = self._generate(
+            f"Question:\n{question}\n\nContext:\n{context_text}",
+            SYSTEM_PROMPT,
+        ).strip()
 
         # Step 2: derive verification questions from the answer
-        vq_resp = self.chat_model.generate_content(
+        vq_resp = self._generate(
             f"Given this answer:\n{initial_answer}\n\n"
             "List up to 3 short factual questions that would verify the key claims. "
-            "Output only the questions, one per line, no numbering or bullets."
-        ).text.strip()
+            "Output only the questions, one per line, no numbering or bullets.",
+            SYSTEM_PROMPT,
+        ).strip()
         verification_questions = [q.strip() for q in vq_resp.splitlines() if q.strip()][:3]
 
         # Step 3: answer each verification question from context only
@@ -632,11 +644,12 @@ Formatting rules (must follow):
         verification_pairs = []
 
         for vq in verification_questions:
-            vq_answer = self.chat_model.generate_content(
+            vq_answer = self._generate(
                 f"Using only this context:\n{context_text}\n\n"
                 f"Answer in one sentence: {vq}\n"
-                "If the context doesn't contain the answer, reply with exactly: NOT FOUND"
-            ).text.strip()
+                "If the context doesn't contain the answer, reply with exactly: NOT FOUND",
+                SYSTEM_PROMPT,
+            ).strip()
 
             verification_pairs.append({"question": vq, "answer": vq_answer})
 
@@ -644,13 +657,14 @@ Formatting rules (must follow):
                 continue
 
             # Step 4: contradiction check
-            verdict = self.chat_model.generate_content(
+            verdict = self._generate(
                 f"Original answer excerpt:\n{initial_answer[:600]}\n\n"
                 f"Verification question: {vq}\n"
                 f"Verification answer: {vq_answer}\n\n"
                 "Does the verification answer contradict the original answer? "
-                "Reply with YES or NO only."
-            ).text.strip().upper()
+                "Reply with YES or NO only.",
+                SYSTEM_PROMPT,
+            ).strip().upper()
 
             if verdict.startswith("YES"):
                 contradictions.append({"question": vq, "conflicting_answer": vq_answer})

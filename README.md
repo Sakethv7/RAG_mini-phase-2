@@ -93,7 +93,7 @@ export GOOGLE_API_KEY=your_key_here
 ```
 
 ### Embedding options
-- Default: Gemini embeddings (`EMBED_PROVIDER=gemini`, `GEMINI_EMBED_MODEL=models/embedding-001`), requires `GOOGLE_API_KEY`.
+- Default: Gemini embeddings (`EMBED_PROVIDER=gemini`, `GEMINI_EMBED_MODEL=models/gemini-embedding-001`), requires `GOOGLE_API_KEY`.
 - Local (no embedding API calls): set `EMBED_PROVIDER=local` and optionally `LOCAL_EMBED_MODEL=sentence-transformers/all-MiniLM-L6-v2`. Install the extra deps: `pip install sentence-transformers`.
 
 ### Vector store options

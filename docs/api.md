@@ -94,7 +94,7 @@ def rerank(
 ) -> tuple[list[dict], Decision]: ...
 ```
 
-`llm` is a function that sends one prompt to Gemini and returns text. The caller passes `self.chat_model.generate_content(...).text`. This keeps `decisions.py` free of the `genai` import.
+`llm` is a function that sends one prompt to Gemini and returns text. The caller passes `self._generate`. This keeps `decisions.py` free of the `genai` import.
 
 Invariants:
 - `guard` returns a label in `GUARD_LABELS` or raises `GuardUnavailable`.
@@ -337,7 +337,7 @@ export function useServerStatus();      // "checking" | "ready" | "waking" | "fa
 
 # Part 4: `google-genai` interfaces
 
-Status: DRAFT for review (2026-12-29). This part replaces the sentence in Part 1 that names `self.chat_model.generate_content`.
+Status: approved and built (2026-12-29).
 
 ## Visual Level
 

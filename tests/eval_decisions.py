@@ -12,14 +12,13 @@ import subprocess
 import sys
 import time
 from collections import defaultdict
-from typing import List
+from typing import Callable, List
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 os.chdir(ROOT)
 
-import google.generativeai as genai  # noqa: E402
-from google.api_core.exceptions import ResourceExhausted  # noqa: E402
+from google.genai import errors  # noqa: E402
 
 import decisions  # noqa: E402
 from rag_simple import SimpleRAG  # noqa: E402
@@ -30,8 +29,8 @@ os.environ["DECISION_LOG"] = os.path.join(ROOT, "logs", "eval_decisions.jsonl") 
 class Llm:
     """Gemini call with retry on the free-tier 429. Records the time of the last good call."""
 
-    def __init__(self, model_name: str):
-        self.model = genai.GenerativeModel(model_name=model_name)
+    def __init__(self, generate: Callable[[str], str]):
+        self.generate = generate
         self.calls, self.chars, self.last_ms = 0, 0, 0
 
     def reset(self):
@@ -41,8 +40,10 @@ class Llm:
         for _ in range(10):
             start = time.monotonic()
             try:
-                text = self.model.generate_content(prompt).text
-            except ResourceExhausted:
+                text = self.generate(prompt)
+            except errors.APIError as e:
+                if e.code != 429:
+                    raise
                 time.sleep(20)
                 continue
             self.last_ms = int((time.monotonic() - start) * 1000)
@@ -141,7 +142,7 @@ def main():
     rows = [json.loads(l) for l in open(os.path.join(ROOT, "tests", "labels.jsonl"))]
     by_step = {s: [r for r in rows if r["step"] == s] for s in ("guard", "route", "rerank")}
     rag = SimpleRAG()
-    llm = Llm(rag.chat_model_name)
+    llm = Llm(rag._generate)
 
     local = LocalCounter()
     decisions.local_llm("warm up")  # first call loads the prompt cache; keep it out of the timings

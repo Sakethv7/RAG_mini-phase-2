@@ -458,7 +458,7 @@ Blue is new. Grey exists today. Red is the failure path. Explainer: [adr-13-serv
 
 ---
 
-The ADRs below cover the SDK move. Status: DRAFT for review (2026-12-29). One level 3 explainer covers ADR-14 and ADR-15.
+The ADRs below cover the SDK move. Status: approved and built (2026-12-29). One level 3 explainer covers ADR-14 and ADR-15.
 
 ## ADR-14: Move to `google-genai` and keep the same embedding request
 
@@ -489,6 +489,8 @@ Blue is new. Red is the failure path. Explainer: [adr-14-genai-sdk.html](visuals
 **Choice.** B. The request stays the same: model `gemini-embedding-001`, `output_dimensionality=768`, no `task_type`. We pin an exact version. At build time we take the newest 2.x, and we run the vector check again with that version. C would make us write the batch, error and response code ourselves.
 
 **Consequences.** One client object replaces the global `configure` call. No re-embed. The match is measured on 2 chunks (`architecture.md` Part 4).
+
+**Outcome (2026-12-29).** Built with `google-genai` 2.34.0. 34 tests pass in a clean environment without `sentence-transformers`. The vector check through `SimpleRAG.embed` gave a lowest cosine of 1.000000 on 2 chunks. One real chat call answered. Not deployed.
 
 **Given up.** A smaller dependency list (C). The default `task_type` setting stays. `RETRIEVAL_DOCUMENT` and `RETRIEVAL_QUERY` may improve search, but they need a re-embed and a test.
 

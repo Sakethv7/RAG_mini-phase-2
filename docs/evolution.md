@@ -94,8 +94,17 @@ Append only. Never delete or reword an old entry. Change only its status line. E
 - **Evidence:** each stored chunk text, embedded again with `google-genai` 2.0.1, 768 dimensions and no `task_type`, has cosine 1.000000 with its stored vector (measured, one run, 2 chunks). A control with `task_type=RETRIEVAL_DOCUMENT` gave a lowest cosine of 0.923.
 - **Against:** none found.
 - **Limit:** 2 chunks, all that the collection holds. One SDK version. The app code is not moved yet.
-- **Status:** current.
+- **Status:** replaced by E11.
 - **ADR:** 14.
+
+### E11 (2026-12-29): The app runs on `google-genai` and keeps its vectors
+
+- **Came from:** E10 and ADR-14, ADR-15. The owner approved the design as written.
+- **Evidence:** 34 tests pass with `google-genai` 2.34.0 and a fake Gemini API. Through `SimpleRAG.embed`, the lowest cosine against the stored Qdrant vectors is 1.000000 (2 chunks). One real chat call answered (measured, one run).
+- **Against:** none found.
+- **Limit:** not deployed. A real quota error was not triggered. No real upload or guarded question ran on the new code. The install with `sentence-transformers` was not tried.
+- **Status:** current.
+- **ADR:** 14, 15.
 
 ## Open
 
